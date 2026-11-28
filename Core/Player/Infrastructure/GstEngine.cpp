@@ -689,6 +689,18 @@ struct GstEngine::Callbacks {
         return GST_FLOW_OK;
     }
 
+    static qint64 bufferStreamMs(GstPad *pad, GstBuffer *buffer) {
+        if (!buffer || !GST_BUFFER_PTS_IS_VALID(buffer)) return -1;
+        GstEvent *ev = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
+        if (!ev) return -1;
+        const GstSegment *seg = nullptr;
+        gst_event_parse_segment(ev, &seg);
+        const guint64 st = seg ? gst_segment_to_stream_time(seg, GST_FORMAT_TIME, GST_BUFFER_PTS(buffer))
+                               : GST_CLOCK_TIME_NONE;
+        gst_event_unref(ev);
+        return st == GST_CLOCK_TIME_NONE ? -1 : static_cast<qint64>(st / GST_MSECOND);
+    }
+
     // Video sink input: frame counter, first-frame notice, segment/flush stats.
     static GstPadProbeReturn videoSinkProbe(GstPad *pad, GstPadProbeInfo *info, gpointer data) {
         Ctx *c = static_cast<Ctx *>(data);
@@ -698,18 +710,8 @@ struct GstEngine::Callbacks {
             {
                 QMutexLocker lock(&e->mutex_);
                 if (!alive(e, c->generation)) return GST_PAD_PROBE_OK;
-                if (e->stats_.firstVideoSinkMs < 0) {
-                    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
-                    GstEvent *ev = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
-                    if (ev && buffer && GST_BUFFER_PTS_IS_VALID(buffer)) {
-                        const GstSegment *seg = nullptr;
-                        gst_event_parse_segment(ev, &seg);
-                        const guint64 st = seg ? gst_segment_to_stream_time(seg, GST_FORMAT_TIME, GST_BUFFER_PTS(buffer))
-                                               : GST_CLOCK_TIME_NONE;
-                        if (st != GST_CLOCK_TIME_NONE) e->stats_.firstVideoSinkMs = static_cast<qint64>(st / 1000000);
-                    }
-                    if (ev) gst_event_unref(ev);
-                }
+                GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+                if (e->stats_.firstVideoSinkMs < 0) e->stats_.firstVideoSinkMs = bufferStreamMs(pad, buffer);
                 ++e->stats_.framesRendered;
                 if (e->freezeMode_ == 1) ++e->stats_.framesWhileFrozen;
                 // Hardware: a buffer at the pad is not a shown frame; the
@@ -1385,8 +1387,10 @@ void GstEngine::releaseStartHolds() {
 
 // ---- Operations ------------------------------------------------------------------
 
-bool GstEngine::setState(PipelineState state) {
+bool GstEngine::setState(PipelineState state, bool steadyPause) {
     if (!pipeline_) return state == PipelineState::Null;
+    // A thawed video branch may still be waiting for a keyframe. Don't let it hold up audio.
+    if (steadyPause) setSinkAsync(false);
     GstState s = GST_STATE_NULL;
     switch (state) {
     case PipelineState::Null: s = GST_STATE_NULL; break;
@@ -1409,6 +1413,8 @@ GstElement *GstEngine::sinkFor(Branch which) const {
 bool GstEngine::sendSeek(const SeekCommand &c, quint32 *seqnum) {
     GstElement *target = sinkFor(c.branch);
     if (!target || !pipeline_) return false;
+    // Split seeks rely on sink preroll; restore it unless video is deliberately frozen.
+    if (!frozen() && plan_.mode == PlayMode::Dual) setSinkAsync(true);
     int flags = GST_SEEK_FLAG_NONE;
     if (c.flags.flush) flags |= GST_SEEK_FLAG_FLUSH;
     if (c.flags.accurate) flags |= GST_SEEK_FLAG_ACCURATE;
@@ -1708,6 +1714,13 @@ void GstEngine::applyAudioValues(const AudioChainValues &values) {
         applyAll(e, blocks[i].properties, &ignored);
         gst_object_unref(e);
     }
+}
+
+bool GstEngine::videoSinkPausedForTest() const {
+    if (!videoSink_) return false;
+    GstState state, pending;
+    return gst_element_get_state(videoSink_, &state, &pending, 0) != GST_STATE_CHANGE_FAILURE &&
+           state == GST_STATE_PAUSED && pending == GST_STATE_VOID_PENDING;
 }
 
 EngineStats GstEngine::stats() const {
