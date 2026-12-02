@@ -17,6 +17,7 @@ Page {
 
     objectName: "videoPage"
     readonly property bool isWatchPage: true
+    function claimOpenedVideo() { watchContext.contextId = playback.claimContext(watchContext.contextId) }
     // The page's own orientation policy outside fullscreen; restored on every exit (PLY-13).
     readonly property int basePolicy: Orientation.All
     property string fullscreenMode: W.WINDOWED
@@ -336,7 +337,7 @@ Page {
         Item {
             id: watchContext
             property int contextId: -1
-            Component.onCompleted: contextId = playback.claimContext()
+            Component.onCompleted: page.claimOpenedVideo()
             Component.onDestruction: playback.closeContext(contextId)
             Connections {
                 target: page

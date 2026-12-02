@@ -428,9 +428,8 @@ public:
     // Set by open(): a new video loops only with kLoopOn; re-opening the session's own video
     // (re-attach) keeps the mode unless the hint says kLoopOn / kLoopOff (no reload either way).
     bool loop() const { return loop_; }
-    // The watch page registers: the context of the last open(), or a new
-    // context re-attached to the running session.
-    int claimContext();
+    // Claim a pending open; otherwise keep the reused page's context or attach a new page.
+    int claimContext(int existingContext = player::kNoContext);
     // The page became the visible page again (A -> B -> back to A reclaims).
     void activateContext(std::int64_t nowMs, int contextId);
     // The page left the stack: park (playing / paused above 0) or stop.

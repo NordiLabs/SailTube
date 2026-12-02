@@ -334,12 +334,13 @@ void PlaybackController::applyLoopHint(bool sameVideo, int loopHint) {
     changes_ |= ControlsChange;
 }
 
-int PlaybackController::claimContext() {
+int PlaybackController::claimContext(int existingContext) {
     if (pendingContext_ != player::kNoContext) {
         const int ctx = pendingContext_;
         pendingContext_ = player::kNoContext;
         return ctx;
     }
+    if (existingContext != player::kNoContext) return existingContext;
     const int ctx = nextContext_++;
     // A page shown without open() (e.g. expanding the parked session) re-attaches.
     if (arbiter_.hasSession()) arbiter_.open(ctx, arbiter_.sessionVideoId());

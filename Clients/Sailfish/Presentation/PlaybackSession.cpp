@@ -1707,8 +1707,10 @@ void PlaybackSession::setStartPosition(double milliseconds) {
 
 void PlaybackSession::setRate(double rate) { controller_.setRate(rate); sync(); }
 
-int PlaybackSession::claimContext() {
-    const int ctx = controller_.claimContext();
+int PlaybackSession::claimContext(int existingContext) {
+    const int ctx = controller_.claimContext(existingContext);
+    if (existingContext != player::kNoContext && existingContext != ctx)
+        controller_.closeContext(now(), existingContext);
     sync();
     return ctx;
 }
