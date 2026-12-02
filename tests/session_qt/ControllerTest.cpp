@@ -358,6 +358,21 @@ static void ply10_arbiterReattachAndReclaim() {
     CHECK(q.c.state() == PlaybackController::Idle);
 }
 
+// Reusing the watch page is not Back to the old video: adopt the new context before activation.
+static void ply10_reusedPageAdoptsNewOpen() {
+    Rig r;
+    r.c.open(r.now, "AAAAAAAAAAA");
+    const int old = r.c.claimContext();
+    CHECK(r.c.claimContext(old) == old);  // showing the same page doesn't claim a new context
+    r.c.open(r.now, "BBBBBBBBBBB");
+    const int current = r.c.claimContext(old);
+    CHECK(current != old && current == r.c.arbiter().owner());
+    r.c.closeContext(r.now, old);
+    r.port.clear();
+    r.c.activateContext(r.now, current);
+    CHECK(r.c.videoId() == "BBBBBBBBBBB" && r.port.resolves == 0);
+}
+
 // PLY-23: loss pauses at once; the grant resumes only with the setting on.
 static void ply23_audioResourceLossPauses() {
     Rig r;
@@ -2774,6 +2789,7 @@ int main() {
     ply18_candidateFailureNextCandidate();
     ply18_recoveryThreeFailuresThenSuccess();
     ply10_arbiterReattachAndReclaim();
+    ply10_reusedPageAdoptsNewOpen();
     ply23_audioResourceLossPauses();
     ply25_autoplayCountdown();
     ply26_resumePosition();

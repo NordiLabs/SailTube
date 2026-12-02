@@ -8,6 +8,7 @@ UiTest {
     id: t
     property var page
     property var pb: mocks.playback
+    property int oldContext
     steps: [
         // PLT-06: open, then leave before the answer arrives; the late answer touches nothing.
         function () { window.openVideo("a1", { title: "First" }); return 600 },
@@ -119,6 +120,22 @@ UiTest {
         function () {
             verify(pb.calls.indexOf("stop") >= 0, "close stops playback")
             verify(!find(window, "queueLength", 0).shown, "bar gone after close")
+            window.openVideo("a1")
+            return 600
+        },
+        function () {
+            page = current()
+            oldContext = pb._contexts
+            stack().push(Qt.resolvedUrl("../../Clients/Sailfish/qml/pages/SettingsPage.qml"), {}, PageStackAction.Immediate)
+            return 300
+        },
+        function () {
+            window.openVideo("b2")
+            return 600
+        },
+        function () {
+            verify(current() === page, "reused the old watch page")
+            verify(pb._activeContext > oldContext, "reactivated with the newly opened video's context")
         }
     ]
 }

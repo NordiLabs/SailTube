@@ -412,7 +412,7 @@ public:
     Q_INVOKABLE void setStartPosition(double milliseconds);
     Q_INVOKABLE void setRate(double rate);  // PLY-07, remembered
     // PLY-10 watch contexts.
-    Q_INVOKABLE int claimContext();
+    Q_INVOKABLE int claimContext(int existingContext = -1);
     Q_INVOKABLE void activateContext(int contextId);
     Q_INVOKABLE void closeContext(int contextId);
     // PLY-25 / MPR-01 queue.

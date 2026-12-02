@@ -108,8 +108,11 @@ ApplicationWindow {
     // than stacked twice. For sessions opened another way (a downloaded file, PLY-26).
     function showWatchPage() {
         var existing = pageStack.find(function (page) { return page.isWatchPage === true })
-        if (existing) pageStack.pop(existing)
-        else pageStack.push(Qt.resolvedUrl("pages/VideoPage.qml"))
+        if (existing) {
+            // Adopt a new open before reactivating the page, or its old context reclaims playback.
+            existing.claimOpenedVideo()
+            pageStack.pop(existing)
+        } else pageStack.push(Qt.resolvedUrl("pages/VideoPage.qml"))
     }
 
     // Opens the page that holds a setting, with its control highlighted (SET-02). Error

@@ -92,9 +92,10 @@ QtObject {
         signal replacePageRequested()
         signal repaintRequested()
         property int _contexts: 0
-        function claimContext() { _contexts += 1; return _contexts }
+        property int _activeContext: -1
+        function claimContext(existing) { _contexts += 1; return _contexts }
         function closeContext(id) { }
-        function activateContext(id) { }
+        function activateContext(id) { _activeContext = id }
         // The last value the page passed (PLY-24: fine position updates only while the controls show).
         property bool _controlsVisible: false
         function setControlsVisible(on) { _controlsVisible = on }
