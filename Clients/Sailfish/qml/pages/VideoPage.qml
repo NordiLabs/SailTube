@@ -642,8 +642,8 @@ Page {
             onSettingsRequested: settingsSheet.openSheet()
             onCaptionsRequested: page.toggleCaptions()
             onReplayRequested: { playback.seek(0); playback.play(); videoBox.ended = false }
-            // The up-next card takes the centre while autoplay counts down.
-            centreHidden: endScreen.countingDown
+            // Loading chrome and the up-next card already occupy the centre.
+            centreHidden: videoBox.chrome.spinner || endScreen.countingDown
         }
 
         // Touch lock (§3.2.6): the way out, shown when the lock starts and for a while after

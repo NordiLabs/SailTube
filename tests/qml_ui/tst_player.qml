@@ -25,6 +25,9 @@ UiTest {
         },
         function () {
             page = current()
+            var o = overlayItem()
+            compare(o.centre, "buffering", "loading would show the overlay spinner")
+            verify(!find(o, "objectName", "playerTransport").visible, "only the page loading spinner is shown")
             pb.finishLoading(true)
             return 200
         },
