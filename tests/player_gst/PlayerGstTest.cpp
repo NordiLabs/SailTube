@@ -2143,6 +2143,21 @@ static void ply08_startDoesNotWaitForFullBuffer() {
     gThrottleBytesPerSecond = 0;
 }
 
+static void ply08_nativeMultiqueue() {
+    PlayerSources p = dualWebm("t");
+    p.video = spec(gServer->url("t/v.webm"), Container::Matroska);
+    gThrottleBytesPerSecond = qMax(fileSize("v.webm"), fileSize("a.webm")) * 3 / (2 * kSeconds);
+    {
+        Harness h;
+        CHECK(startAndPlay(h, p));
+        CHECK(waitFor([&]() { return audioPos(h) >= 3000 && h.player.diagnostics().engine.framesRendered >= 30; }, 8000));
+        CHECK(waitFor([&]() { return h.eos || h.failures; }, 22000) && h.eos && !h.failures);
+        CHECK_MSG(h.player.diagnostics().engine.nativeBufferingMessages > 0,
+                  "no native buffering reports accepted (lowest level %d)", h.lowestPercentAfterPlaying);
+    }
+    gThrottleBytesPerSecond = 0;
+}
+
 static void printRequests(const std::vector<RequestLogEntry> &requests, qint64 fileSize);
 
 // Quality switch / stream instead (PlayerSources::keepFrame): load A, play, load B with keepFrame:
@@ -2865,11 +2880,12 @@ int main(int argc, char **argv) {
     QElapsedTimer t;
     t.start();
     const bool rapidResume = qgetenv("PLAYER_GST_ONLY") == "ply09_rapidResumeAfterThaw";
-    if (!makeFixtures(rapidResume)) {
+    const bool nativeMultiqueue = qgetenv("PLAYER_GST_ONLY") == "ply08_nativeMultiqueue";
+    if (!makeFixtures(rapidResume || nativeMultiqueue)) {
         std::printf("FAIL fixture generation\n");
         return 1;
     }
-    if (!rapidResume && !makeFragmentedFixtures()) {
+    if (!rapidResume && !nativeMultiqueue && !makeFragmentedFixtures()) {
         std::printf("FAIL fragmented fixture generation\n");
         return 1;
     }
@@ -2944,6 +2960,10 @@ int main(int argc, char **argv) {
     if (selected("ply01_keepFrameAcrossLoad")) {
         std::printf("ply01_keepFrameAcrossLoad\n");
         ply01_keepFrameAcrossLoad();
+    }
+    if (selected("ply08_nativeMultiqueue")) {
+        std::printf("ply08_nativeMultiqueue\n");
+        ply08_nativeMultiqueue();
     }
     if (selected("ply08_startDoesNotWaitForFullBuffer")) {
         std::printf("ply08_startDoesNotWaitForFullBuffer\n");

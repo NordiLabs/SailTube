@@ -54,6 +54,7 @@ enum class PipelineState { Null, Ready, Paused, Playing };
 // per-build facts: decoders, unrouted streams, hidden size queries, first sink buffer).
 struct EngineStats {
     qint64 framesRendered = 0;     // video buffers that reached the video sink
+    int nativeBufferingMessages = 0;
     qint64 framesDropped = 0;      // QoS-reported drops of the video sink
     int videoSinkFlushes = 0;      // flushes (distinct seqnums) seen at the video sink
     int audioSinkFlushes = 0;      // flushes (distinct seqnums) seen at the audio sink
