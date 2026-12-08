@@ -1001,11 +1001,14 @@ static void playlists() {
     FakeTransport net;
     net.on(QStringLiteral("browse"), "\"browseId\":\"VLPLF98rxtslw6s\"", 200, bytes(browse));
     const int pages = 50, perPage = 100;
+    // YouTube can send one more token after the last videos. Its reply has only metadata.
+    net.on(QStringLiteral("browse"), "\"chain-end\"", 200,
+           R"({"responseContext":{},"trackingParams":"end"})");
     net.on(QStringLiteral("browse"), p.continuation.toLatin1(), 200,
            bytes(chainPage(0, perPage, 3, QStringLiteral("chain-01-end"))));
     for (int i = 1; i < pages; ++i) {
         const QString token = QStringLiteral("chain-%1-end").arg(i, 2, 10, QLatin1Char('0'));
-        const QString next = i + 1 < pages ? QStringLiteral("chain-%1-end").arg(i + 1, 2, 10, QLatin1Char('0')) : QString();
+        const QString next = i + 1 < pages ? QStringLiteral("chain-%1-end").arg(i + 1, 2, 10, QLatin1Char('0')) : QStringLiteral("chain-end");
         net.on(QStringLiteral("browse"), (QStringLiteral("\"") + token + QStringLiteral("\"")).toLatin1(), 200,
                bytes(chainPage(i, perPage, 3 + i * perPage, next)));
     }
@@ -1025,10 +1028,12 @@ static void playlists() {
     CHECK_EQ(hint.value(QStringLiteral("index")).toInt(), 1);
     CHECK(!hint.value(QStringLiteral("videoId")).toString().isEmpty());
     int guard = 0;
-    while (model.canLoadMore() && guard++ < 200) {
+    while (model.canLoadMore() && model.errorText().isEmpty() && guard++ < 200) {
         model.loadMore();
         CHECK(catalog_test::waitFor([&] { return !model.busy(); }));
     }
+    CHECK(model.errorText().isEmpty());
+    CHECK(!model.canLoadMore());
     CHECK_EQ(model.count(), 3 + pages * perPage);
     bool ordered = true, structured = true;
     for (int i = 0; i < model.count(); ++i) {
@@ -1041,6 +1046,12 @@ static void playlists() {
     CHECK(unique(model.rows()));
     CHECK_EQ(model.data(model.index(4999, 0), PlaylistModel::IndexRole).toInt(), 4999);
     CHECK_EQ(counters.value(Area::Playlist, Outcome::Ok), static_cast<qint64>(1 + pages));
+    CHECK_EQ(counters.value(Area::Playlist, Outcome::ValidEmpty), static_cast<qint64>(1));
+    // Unknown data is still a parse error, not a successful end of the list.
+    const QJsonObject unknown{{QStringLiteral("responseContext"), QJsonObject()},
+                              {QStringLiteral("trackingParams"), QStringLiteral("end")},
+                              {QStringLiteral("unknownPayload"), QJsonArray()}};
+    CHECK(PlaylistService::parseContinuation(okReply(unknown), model.playlistId(), model.count(), loc.hl).outcome == Outcome::ShapeDrift);
     // Nothing is saved by the preview: it only ever sent browse calls.
     for (const auto &r : net.requests) CHECK(r.url.toString().contains(QLatin1String("/youtubei/v1/browse")));
 }
