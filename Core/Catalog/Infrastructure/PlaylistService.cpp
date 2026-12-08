@@ -157,6 +157,13 @@ PlaylistPage PlaylistService::parseContinuation(const InnerTubeReply &reply, con
     p.httpStatus = reply.httpStatus;
     p.playlistId = listId;
     if (reply.outcome != Outcome::Ok) { p.outcome = reply.outcome; return p; }
+    // YouTube sometimes returns one last token even when there are no more videos.
+    // A reply with only the normal response metadata marks the end of the list.
+    if (reply.json.size() == 2 && reply.json.value(QStringLiteral("responseContext")).isObject() &&
+        reply.json.value(QStringLiteral("trackingParams")).isString()) {
+        p.outcome = Outcome::ValidEmpty;
+        return p;
+    }
     QJsonValue actions = reply.json.value(QStringLiteral("onResponseReceivedActions"));
     if (!actions.isArray()) actions = reply.json.value(QStringLiteral("onResponseReceivedEndpoints"));
     if (!actions.isArray() ||
