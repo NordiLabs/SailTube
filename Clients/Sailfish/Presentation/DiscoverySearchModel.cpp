@@ -150,6 +150,8 @@ void DiscoverySearchModel::search(const QString &text) { startSearch(text, false
 
 void DiscoverySearchModel::startSearch(const QString &text, bool keepShown) {
     const QString nq = normalizedQuery(text);
+    // Resetting the list can trigger loadMore() synchronously; don't page the old query.
+    canLoadMore_ = false;
     cancel();
     cancelPrefetch();
     ++searchGeneration_;
@@ -165,7 +167,6 @@ void DiscoverySearchModel::startSearch(const QString &text, bool keepShown) {
     hiddenShorts_ = hiddenMembersOnly_ = hiddenRestricted_ = hiddenWatched_ = 0;
     query_ = nq;
     errorText_.clear();
-    canLoadMore_ = false;
     validEmpty_ = false;
     fallbackActive_ = false;
     pages_ = 0;

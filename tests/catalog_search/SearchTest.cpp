@@ -234,6 +234,15 @@ static void nextPagePrefetch() {
         CHECK(m.count() > page1);                          // served from the cache at once
         CHECK(!m.busy());
         CHECK_EQ(s.net.count(QStringLiteral("youtubei/v1/search"), "\"continuation\""), 1);
+
+        m.search(QStringLiteral("kurzgesagt"));            // cached page 1, with page 2 still cached
+        CHECK_EQ(m.count(), page1);
+        CHECK(m.canLoadMore());
+        // The list can reach its end synchronously when a new search resets the model.
+        QObject::connect(&m, &QAbstractItemModel::modelReset, &m, &DiscoverySearchModel::loadMore);
+        m.search(QStringLiteral("other"));
+        CHECK(catalog_test::waitFor([&] { return !m.busy(); }));
+        CHECK_EQ(m.count(), page1);                        // no cached rows from the old query
     }
     {
         // In flight when the user scrolls: one request, shown when it lands.
