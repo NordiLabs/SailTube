@@ -94,6 +94,7 @@ VideoPlayer::VideoPlayer(QObject *parent) : QObject(parent), engine_(&mailbox_) 
     connect(&engine_, &GstEngine::teardownDone, this,
             [this](qint64 ms) { emit timing(QStringLiteral("teardown-done"), ms); });
     connect(&engine_, &GstEngine::clockLost, this, [this]() {
+        mark("diag-clock-lost");
         if (requestedState_ == int(PipelineState::Playing)) {
             engine_.setState(PipelineState::Paused);
             engine_.setState(PipelineState::Playing);
@@ -263,7 +264,10 @@ void VideoPlayer::applyPipelineState(bool force) {
     const int target = int(wantPlay ? PipelineState::Playing : PipelineState::Paused);
     if (target != requestedState_ || force) {
         requestedState_ = target;
-        engine_.setState(wantPlay ? PipelineState::Playing : PipelineState::Paused);
+        const bool steadyPause = sources_.mode == PlayMode::Dual && !wantPlay && pipelinePlaying_ &&
+                                 started_ && !seekInFlight_ && !position_.seeking();
+        if (!engine_.setState(wantPlay ? PipelineState::Playing : PipelineState::Paused, steadyPause))
+            mark(QStringLiteral("diag-state-failed play=%1").arg(wantPlay));
     }
     refreshState();
 }
@@ -684,7 +688,11 @@ void VideoPlayer::onError(const QString &message, const QString &debug, int bran
 }
 
 void VideoPlayer::onBuffering(int branch, int percent) {
+    const bool wasBuffering = buffering_.buffering();
     buffering_.onBufferingPercent(Branch(branch), percent);
+    if (wasBuffering != buffering_.buffering())
+        mark(QStringLiteral("diag-buffering held=%1 branch=%2 percent=%3")
+             .arg(buffering_.buffering()).arg(branch).arg(percent));
     bufferingPercent_ = percent;
     emit bufferingChanged();
     applyPipelineState();
@@ -721,8 +729,10 @@ void VideoPlayer::setCoverVisible(bool visible) { applyFreeze(freeze_.onCoverVis
 
 void VideoPlayer::applyFreeze(const FreezeAction &a) {
     const bool before = engine_.frozen();
-    if (a.thawVideo) engine_.thaw(freeze_.target());  // no flush (PLY-09)
-    if (a.freezeVideo) engine_.freeze(freeze_.target());
+    if (a.thawVideo || a.freezeVideo) {
+        if (a.thawVideo) engine_.thaw(freeze_.target());  // no flush (PLY-09)
+        if (a.freezeVideo) engine_.freeze(freeze_.target());
+    }
     if (a.repaint) emit repaintRequested();
     if (before != engine_.frozen() || a.thawVideo || a.freezeVideo) emit frozenChanged();
     armFreezeTimer();
@@ -799,9 +809,9 @@ bool VideoPlayer::queryProgress(qint64 *positionMs, qint64 *bufferedMs) const {
     // on after a shorter audio track ended) or the pipeline's own answer.
     const Branch sinks[] = {Branch::Audio, Branch::Video, Branch::Muxed};
     qint64 furthest = -1;
-    for (std::size_t i = 0; i < sizeof(sinks) / sizeof(sinks[0]); ++i) {
+    for (Branch branch : sinks) {
         qint64 ms = 0;
-        if (engine_.queryPosition(sinks[i], &ms) && ms > furthest) furthest = ms;
+        if (engine_.queryPosition(branch, &ms) && ms > furthest) furthest = ms;
     }
     if (positionMs) *positionMs = furthest >= 0 ? furthest : position_.positionMs();
     if (bufferedMs) *bufferedMs = computeBuffered();

@@ -176,6 +176,7 @@ public:
     // computed now (0 unknown). Emits nothing and leaves the reported position alone. False
     // without a pipeline.
     bool queryProgress(qint64 *positionMs, qint64 *bufferedMs) const;
+    bool videoSinkPausedForTest() const { return engine_.videoSinkPausedForTest(); }
     // A seek is on its way (sent, queued behind one, or waiting for its landing): position()
     // reports its target meanwhile, so a standing position says nothing.
     bool seeking() const { return seekInFlight_ || pendingSeek_ || position_.seeking(); }

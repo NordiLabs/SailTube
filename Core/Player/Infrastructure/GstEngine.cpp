@@ -242,6 +242,7 @@ struct GstEngine::BranchCtx {
     int index = 0;
     Branch branch = Branch::Muxed;
     bool network = false;
+    bool nativeBuffering = false;
     GstElement *source = nullptr;
     std::vector<PropertySetting> sourceSetup;
     std::vector<RouteCtx> routes;
@@ -689,6 +690,18 @@ struct GstEngine::Callbacks {
         return GST_FLOW_OK;
     }
 
+    static qint64 bufferStreamMs(GstPad *pad, GstBuffer *buffer) {
+        if (!buffer || !GST_BUFFER_PTS_IS_VALID(buffer)) return -1;
+        GstEvent *ev = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
+        if (!ev) return -1;
+        const GstSegment *seg = nullptr;
+        gst_event_parse_segment(ev, &seg);
+        const guint64 st = seg ? gst_segment_to_stream_time(seg, GST_FORMAT_TIME, GST_BUFFER_PTS(buffer))
+                               : GST_CLOCK_TIME_NONE;
+        gst_event_unref(ev);
+        return st == GST_CLOCK_TIME_NONE ? -1 : static_cast<qint64>(st / GST_MSECOND);
+    }
+
     // Video sink input: frame counter, first-frame notice, segment/flush stats.
     static GstPadProbeReturn videoSinkProbe(GstPad *pad, GstPadProbeInfo *info, gpointer data) {
         Ctx *c = static_cast<Ctx *>(data);
@@ -698,18 +711,8 @@ struct GstEngine::Callbacks {
             {
                 QMutexLocker lock(&e->mutex_);
                 if (!alive(e, c->generation)) return GST_PAD_PROBE_OK;
-                if (e->stats_.firstVideoSinkMs < 0) {
-                    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
-                    GstEvent *ev = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
-                    if (ev && buffer && GST_BUFFER_PTS_IS_VALID(buffer)) {
-                        const GstSegment *seg = nullptr;
-                        gst_event_parse_segment(ev, &seg);
-                        const guint64 st = seg ? gst_segment_to_stream_time(seg, GST_FORMAT_TIME, GST_BUFFER_PTS(buffer))
-                                               : GST_CLOCK_TIME_NONE;
-                        if (st != GST_CLOCK_TIME_NONE) e->stats_.firstVideoSinkMs = static_cast<qint64>(st / 1000000);
-                    }
-                    if (ev) gst_event_unref(ev);
-                }
+                GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+                if (e->stats_.firstVideoSinkMs < 0) e->stats_.firstVideoSinkMs = bufferStreamMs(pad, buffer);
                 ++e->stats_.framesRendered;
                 if (e->freezeMode_ == 1) ++e->stats_.framesWhileFrozen;
                 // Hardware: a buffer at the pad is not a shown frame; the
@@ -1385,8 +1388,10 @@ void GstEngine::releaseStartHolds() {
 
 // ---- Operations ------------------------------------------------------------------
 
-bool GstEngine::setState(PipelineState state) {
+bool GstEngine::setState(PipelineState state, bool steadyPause) {
     if (!pipeline_) return state == PipelineState::Null;
+    // A thawed video branch may still be waiting for a keyframe. Don't let it hold up audio.
+    if (steadyPause) setSinkAsync(false);
     GstState s = GST_STATE_NULL;
     switch (state) {
     case PipelineState::Null: s = GST_STATE_NULL; break;
@@ -1409,6 +1414,8 @@ GstElement *GstEngine::sinkFor(Branch which) const {
 bool GstEngine::sendSeek(const SeekCommand &c, quint32 *seqnum) {
     GstElement *target = sinkFor(c.branch);
     if (!target || !pipeline_) return false;
+    // Split seeks rely on sink preroll; restore it unless video is deliberately frozen.
+    if (!frozen() && plan_.mode == PlayMode::Dual) setSinkAsync(true);
     int flags = GST_SEEK_FLAG_NONE;
     if (c.flags.flush) flags |= GST_SEEK_FLAG_FLUSH;
     if (c.flags.accurate) flags |= GST_SEEK_FLAG_ACCURATE;
@@ -1587,6 +1594,9 @@ void GstEngine::freeze(FreezeTarget target) {
         gst_element_set_state(videoSource_, GST_STATE_PAUSED);
     }
     frozenTarget_ = target;
+    const BranchCtx *video = branchFor(Branch::Video);
+    if (video && video->nativeBuffering)
+        g_object_set(video->multiqueue, "use-buffering", FALSE, nullptr);
 }
 
 void GstEngine::thaw(FreezeTarget) {
@@ -1601,6 +1611,9 @@ void GstEngine::thaw(FreezeTarget) {
     }
     setSinkAsync(true);
     frozenTarget_ = FreezeTarget::None;
+    const BranchCtx *video = branchFor(Branch::Video);
+    if (video && video->nativeBuffering)
+        g_object_set(video->multiqueue, "use-buffering", TRUE, nullptr);
 }
 
 // ---- Hardware sink (PLY-20) ----------------------------------------------------------
@@ -1710,6 +1723,13 @@ void GstEngine::applyAudioValues(const AudioChainValues &values) {
     }
 }
 
+bool GstEngine::videoSinkPausedForTest() const {
+    if (!videoSink_) return false;
+    GstState state, pending;
+    return gst_element_get_state(videoSink_, &state, &pending, 0) != GST_STATE_CHANGE_FAILURE &&
+           state == GST_STATE_PAUSED && pending == GST_STATE_VOID_PENDING;
+}
+
 EngineStats GstEngine::stats() const {
     QMutexLocker lock(&mutex_);
     return stats_;
@@ -1755,7 +1775,29 @@ bool GstEngine::event(QEvent *ev) {
         break;
     }
     case kBusMessage: handleMessage(e->message); break;
-    case kNoMorePads: removeUnlinkedRoutes(e->a); break;
+    case kNoMorePads: {
+        removeUnlinkedRoutes(e->a);
+        if (e->a < 0 || e->a >= static_cast<int>(branches_.size())) break;
+        BranchCtx &branch = *branches_[e->a];
+        if (plan_.mode != PlayMode::Dual || !branch.network ||
+            plan_.branches[e->a].container != Container::Matroska) break;
+        GstElement *queue;
+        {
+            QMutexLocker lock(&mutex_);
+            queue = branch.multiqueue;
+        }
+        if (!queue || branch.nativeBuffering) break;
+        // decodebin sets the running limits while exposing pads; configure after that.
+        branch.nativeBuffering = true;
+        g_object_set(queue, "max-size-time", guint64(1500 * GST_MSECOND), "max-size-bytes", guint(8 * 1024 * 1024),
+                     "low-watermark", 0.1, "high-watermark", 0.8,
+                     "use-buffering", branch.branch != Branch::Video || !frozen(), nullptr);
+        const int slot = int(branch.branch);
+        qInfo("sailtube: native multiqueue buffering branch=%d", slot);
+        // Retire any outstanding source-queue hold before accepting native reports.
+        emit bufferingPercent(slot, 100);
+        break;
+    }
     case kFirstFrame: emit firstVideoFrame(); break;
     case kFirstByte: emit firstByte(e->a); break;
     case kVideoSize: emit videoSizeChanged(e->a, e->b); break;
@@ -1830,6 +1872,12 @@ void GstEngine::handleMessage(GstMessage *m) {
         gint percent = 100;
         gst_message_parse_buffering(m, &percent);
         const int branch = GST_IS_ELEMENT(src) ? branchOf(GST_ELEMENT(src)) : -1;
+        const BranchCtx *b = branch < 0 ? nullptr : branchFor(Branch(branch));
+        if (b && b->nativeBuffering) {
+            if (src != GST_OBJECT(b->multiqueue) || (b->branch == Branch::Video && frozen() && percent < 100)) break;
+            QMutexLocker lock(&mutex_);
+            ++stats_.nativeBufferingMessages;
+        }
         emit bufferingPercent(branch < 0 ? int(Branch::Muxed) : branch, percent);
         break;
     }

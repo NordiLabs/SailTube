@@ -91,7 +91,7 @@ bool GstEngine::build(const PlanInput &, QString *error) {
 }
 
 void GstEngine::teardown() {}
-bool GstEngine::setState(PipelineState) { return false; }
+bool GstEngine::setState(PipelineState, bool) { return false; }
 bool GstEngine::sendSeek(const SeekCommand &, quint32 *) { return false; }
 bool GstEngine::sinkSawSegment(Branch, quint32) const { return false; }
 bool GstEngine::sinkSegmentStart(Branch, quint32, qint64 *) const { return false; }
@@ -111,6 +111,7 @@ void GstEngine::setVideoOutputEnabled(bool enabled) { outputEnabled_ = enabled; 
 GstElement *GstEngine::hardwareVideoSink() const { return nullptr; }
 void GstEngine::applyAudioValues(const AudioChainValues &) {}
 EngineStats GstEngine::stats() const { return EngineStats(); }
+bool GstEngine::videoSinkPausedForTest() const { return false; }
 void GstEngine::resetStats() {}
 bool GstEngine::event(QEvent *e) { return QObject::event(e); }
 

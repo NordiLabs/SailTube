@@ -54,6 +54,7 @@ enum class PipelineState { Null, Ready, Paused, Playing };
 // per-build facts: decoders, unrouted streams, hidden size queries, first sink buffer).
 struct EngineStats {
     qint64 framesRendered = 0;     // video buffers that reached the video sink
+    int nativeBufferingMessages = 0;
     qint64 framesDropped = 0;      // QoS-reported drops of the video sink
     int videoSinkFlushes = 0;      // flushes (distinct seqnums) seen at the video sink
     int audioSinkFlushes = 0;      // flushes (distinct seqnums) seen at the audio sink
@@ -152,7 +153,7 @@ public:
     quint64 generation() const { return generation_; }
 
     // gst_element_set_state on the pipeline; false on FAILURE.
-    bool setState(PipelineState state);
+    bool setState(PipelineState state, bool steadyPause = false);
 
     // PLY-03: one seek event to the command's sink (Video / Audio sink) or to
     // the pipeline (Branch::Muxed). Returns gst_element_send_event's result.
@@ -200,6 +201,7 @@ public:
     // time are taken as proportional. Never below positionMs nor above durationMs (when known).
     // False when none is known.
     bool queryBuffered(Branch which, qint64 positionMs, qint64 durationMs, double rate, qint64 *bufferedMs) const;
+    bool videoSinkPausedForTest() const;
 
     // PLY-09: freeze / thaw the video per FreezePolicy::target().
     // Both forms drop buffers on the video decoder's sink pad (found via

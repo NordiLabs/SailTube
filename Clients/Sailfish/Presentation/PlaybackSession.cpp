@@ -339,9 +339,13 @@ PlaybackSession::PlaybackSession(playback::StreamResolver *resolver, playback::S
     });
 
     // PLY-23: grants and losses arrive queued, never inside a controller call.
-    connect(gate_, &player::AudioResourceGate::granted, this, [this]() { controller_.onAudioGranted(); sync(); },
+    connect(gate_, &player::AudioResourceGate::granted, this, [this]() {
+        controller_.onAudioGranted(); sync();
+    },
             Qt::QueuedConnection);
-    connect(gate_, &player::AudioResourceGate::lost, this, [this]() { controller_.onAudioLost(); sync(); },
+    connect(gate_, &player::AudioResourceGate::lost, this, [this]() {
+        controller_.onAudioLost(); sync();
+    },
             Qt::QueuedConnection);
 
     // Player events: state is read when the slot runs; one-shot events are
@@ -439,6 +443,10 @@ PlaybackSession::PlaybackSession(playback::StreamResolver *resolver, playback::S
             const int space = marker.indexOf(QLatin1Char(' '));
             timingMark(marker.left(space).toLatin1().constData(),
                        QStringLiteral("%1 %2").arg(run()).arg(marker.mid(space + 1)));
+        } else if (marker.startsWith(QLatin1String("diag-"))) {
+            const int space = marker.indexOf(QLatin1Char(' '));
+            timingMark(marker.left(space).toLatin1().constData(), space < 0 ? run() :
+                       run() + QLatin1Char(' ') + marker.mid(space + 1));
         } else if (marker == QLatin1String("teardown-done")) {
             timingMark("teardown-done", QStringLiteral("%1 ms=%2").arg(run()).arg(ms));
         }

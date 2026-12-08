@@ -111,11 +111,12 @@ static QString vp9() {
     return QStringLiteral("vp9enc deadline=1 cpu-used=8 keyframe-max-dist=%1 ! vp9parse ! ").arg(kGopFrames);
 }
 
-static bool makeFixtures() {
+static bool makeFixtures(bool dualWebmOnly) {
     const QString d = gDir + "/";
     bool ok = true;
     ok = ok && runPipeline(videoSrc() + vp8() + "webmmux ! filesink location=" + d + "v.webm");
     ok = ok && runPipeline(audioSrc() + "opusenc ! webmmux ! filesink location=" + d + "a.webm");
+    if (dualWebmOnly) return ok;
     ok = ok && runPipeline("webmmux name=m ! filesink location=" + d + "av.webm " + videoSrc() + vp8() + "m. " +
                            audioSrc() + "opusenc ! m.");
     // 160x90: frames of another size tell a stale post from the previous build (teardown test).
@@ -1358,6 +1359,45 @@ static void ply08_pausePlay() {
     CHECK(waitFor([&]() { return h.playingNow(); }, 2000));
 }
 
+// Device stall investigation: pause/resume during recovery from a cover thaw.
+// Fake audio output and software video isolate the player from the phone's rendering stack.
+static void ply09_rapidResumeAfterThaw() {
+    for (bool throttled : {false, true}) {
+        PlayerSources p = dualWebm();
+        if (throttled) {
+            gThrottleBytesPerSecond = QFileInfo(gDir + "/v.webm").size() * 11 / (10 * kSeconds);
+            p.video = spec(gServer->url("t/v.webm"), Container::Matroska);
+        }
+        for (int delay : {0, 100, 1200}) {
+            Harness h;
+            const bool started = startAndPlay(h, p);
+            CHECK(started);
+            if (!started) continue;
+            h.player.setAppActive(false);
+            const bool frozen = waitFor([&]() { return h.player.frozen(); }, 2000);
+            CHECK(frozen);
+            if (!frozen) continue;
+            spin(1200);
+            h.player.setCoverVisible(true);
+            CHECK(!h.player.frozen());
+            spin(delay);
+            h.player.pause();
+            CHECK(h.player.videoSinkPausedForTest());
+            spin(25);
+            const qint64 audio = audioPos(h);
+            const qint64 frames = h.player.diagnostics().engine.framesRendered;
+            h.player.play();
+            const bool advanced = waitFor([&]() {
+                return audioPos(h) >= audio + 500 && h.player.diagnostics().engine.framesRendered >= frames + 5;
+            }, 4000);
+            CHECK_MSG(advanced, "throttled=%d thaw_to_pause_ms=%d audio_advance=%lld video_frames=%lld",
+                      throttled, delay, (long long)(audioPos(h) - audio),
+                      (long long)(h.player.diagnostics().engine.framesRendered - frames));
+        }
+        gThrottleBytesPerSecond = 0;
+    }
+}
+
 // PLY-22: each optional chain element removed in turn still plays audio.
 static void ply22_degradedChainsPlay() {
     const char *const optional[] = {"scaletempo", "equalizer-10bands", "volume", "rglimiter", "audioconvert", "audioresample"};
@@ -2103,6 +2143,21 @@ static void ply08_startDoesNotWaitForFullBuffer() {
     gThrottleBytesPerSecond = 0;
 }
 
+static void ply08_nativeMultiqueue() {
+    PlayerSources p = dualWebm("t");
+    p.video = spec(gServer->url("t/v.webm"), Container::Matroska);
+    gThrottleBytesPerSecond = qMax(fileSize("v.webm"), fileSize("a.webm")) * 3 / (2 * kSeconds);
+    {
+        Harness h;
+        CHECK(startAndPlay(h, p));
+        CHECK(waitFor([&]() { return audioPos(h) >= 3000 && h.player.diagnostics().engine.framesRendered >= 30; }, 8000));
+        CHECK(waitFor([&]() { return h.eos || h.failures; }, 22000) && h.eos && !h.failures);
+        CHECK_MSG(h.player.diagnostics().engine.nativeBufferingMessages > 0,
+                  "no native buffering reports accepted (lowest level %d)", h.lowestPercentAfterPlaying);
+    }
+    gThrottleBytesPerSecond = 0;
+}
+
 static void printRequests(const std::vector<RequestLogEntry> &requests, qint64 fileSize);
 
 // Quality switch / stream instead (PlayerSources::keepFrame): load A, play, load B with keepFrame:
@@ -2824,11 +2879,13 @@ int main(int argc, char **argv) {
     QDir().mkpath(gDir);
     QElapsedTimer t;
     t.start();
-    if (!makeFixtures()) {
+    const bool rapidResume = qgetenv("PLAYER_GST_ONLY") == "ply09_rapidResumeAfterThaw";
+    const bool nativeMultiqueue = qgetenv("PLAYER_GST_ONLY") == "ply08_nativeMultiqueue";
+    if (!makeFixtures(rapidResume || nativeMultiqueue)) {
         std::printf("FAIL fixture generation\n");
         return 1;
     }
-    if (!makeFragmentedFixtures()) {
+    if (!rapidResume && !nativeMultiqueue && !makeFragmentedFixtures()) {
         std::printf("FAIL fragmented fixture generation\n");
         return 1;
     }
@@ -2904,6 +2961,10 @@ int main(int argc, char **argv) {
         std::printf("ply01_keepFrameAcrossLoad\n");
         ply01_keepFrameAcrossLoad();
     }
+    if (selected("ply08_nativeMultiqueue")) {
+        std::printf("ply08_nativeMultiqueue\n");
+        ply08_nativeMultiqueue();
+    }
     if (selected("ply08_startDoesNotWaitForFullBuffer")) {
         std::printf("ply08_startDoesNotWaitForFullBuffer\n");
         ply08_startDoesNotWaitForFullBuffer();
@@ -2930,6 +2991,10 @@ int main(int argc, char **argv) {
     if (selected("ply24_endOfStream")) {
         std::printf("ply24_endOfStream\n");
         ply24_endOfStream();
+    }
+    if (rapidResume) {
+        std::printf("ply09_rapidResumeAfterThaw\n");
+        ply09_rapidResumeAfterThaw();
     }
     if (selected("ply08_pausePlay")) {
         std::printf("ply08_pausePlay\n");
